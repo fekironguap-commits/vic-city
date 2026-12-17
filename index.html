@@ -1,0 +1,489 @@
+
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="UTF-8">
+
+    <base href="https://cdn.jsdelivr.net/gh/web-ports/vice-city@796678be4ed26a13c1256be98781ca9b90beb981/">
+
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+
+    <title>Grand Theft Auto: Vice City</title>
+
+    <link rel="stylesheet" href="style.css">
+
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #000;
+        }
+
+        #loading-text {
+            position: absolute;
+            top: 40%;
+            width: 100%;
+            color: white;
+            font-family: Arial, sans-serif;
+            font-size: 22px;
+            text-align: center;
+            z-index: 9999;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            outline: none;
+        }
+    </style>
+</head>
+
+<body
+    data-is-touch="0"
+    data-state-car="0"
+    data-state-car-gun="0"
+    data-state-gun="0"
+    data-state-bike="0"
+    data-state-menu="1"
+    data-state-cutscene="0"
+    data-state-mobring="0"
+    data-state-job="0"
+    data-state-disable-controls="0"
+    data-state-panzer="0"
+    data-state-car-with-weapon="0"
+    data-state-hunter="0"
+    data-state-scope-mode="0"
+    data-state-scope-gun="0"
+>
+
+    <div id="loading-text">LOADING... 0 MB</div>
+
+    <div class="wasted-container" hidden></div>
+
+    <div class="intro-container" hidden>
+        <div class="loader-container">
+            <div class="progress-bar-container" id="spinner">
+                <div class="progress-bar-fill"></div>
+            </div>
+
+            <div id="status">Downloading...</div>
+
+            <progress id="progress"></progress>
+        </div>
+    </div>
+
+    <input type="file" id="original-game-file" hidden>
+
+    <canvas
+        class="emscripten"
+        id="canvas"
+        oncontextmenu="event.preventDefault()">
+    </canvas>
+
+    <div class="touch-controls-wrapper">
+        <div id="move"></div>
+        <div id="look"></div>
+
+        <div class="touch-control radio"></div>
+        <div class="touch-control weapon"></div>
+        <div class="touch-control menu"></div>
+        <div class="touch-control fist"></div>
+        <div class="touch-control drift"></div>
+        <div class="touch-control run"></div>
+        <div class="touch-control car getIn"></div>
+        <div class="touch-control left"></div>
+        <div class="touch-control right"></div>
+        <div class="touch-control jump"></div>
+        <div class="touch-control car getOut"></div>
+        <div class="touch-control camera"></div>
+        <div class="touch-control mobile"></div>
+        <div class="touch-control job"></div>
+        <div class="touch-control horn"></div>
+        <div class="touch-control fireRight"></div>
+        <div class="touch-control fireLeft"></div>
+    </div>
+
+<script>
+(async function () {
+
+    const loadingText = document.getElementById("loading-text");
+
+    const DB_NAME = "gameFilesDB";
+    const STORE_NAME = "files";
+
+    let loadedBytes = 0;
+
+    const TOTAL_MB = 633.45;
+
+    function showError(error) {
+        console.error("Error al cargar el juego:", error);
+
+        loadingText.style.display = "block";
+        loadingText.textContent =
+            "ERROR AL CARGAR EL JUEGO: " + error.message;
+    }
+
+    // IndexedDB
+    function openDB() {
+        return new Promise((resolve, reject) => {
+
+            const request = indexedDB.open(DB_NAME, 1);
+
+            request.onupgradeneeded = function (event) {
+                const db = event.target.result;
+
+                if (!db.objectStoreNames.contains(STORE_NAME)) {
+                    db.createObjectStore(STORE_NAME);
+                }
+            };
+
+            request.onsuccess = function (event) {
+                resolve(event.target.result);
+            };
+
+            request.onerror = function () {
+                reject(request.error);
+            };
+
+        });
+    }
+
+    async function saveFile(name, buffer) {
+
+        const db = await openDB();
+
+        return new Promise((resolve, reject) => {
+
+            const tx = db.transaction(STORE_NAME, "readwrite");
+
+            tx.objectStore(STORE_NAME).put(buffer, name);
+
+            tx.oncomplete = () => {
+                db.close();
+                resolve();
+            };
+
+            tx.onerror = () => {
+                db.close();
+                reject(tx.error);
+            };
+
+        });
+    }
+
+    async function getFile(name) {
+
+        const db = await openDB();
+
+        return new Promise((resolve, reject) => {
+
+            const tx = db.transaction(STORE_NAME, "readonly");
+
+            const request = tx.objectStore(STORE_NAME).get(name);
+
+            request.onsuccess = () => {
+                const result = request.result;
+                db.close();
+                resolve(result);
+            };
+
+            request.onerror = () => {
+                db.close();
+                reject(request.error);
+            };
+
+        });
+    }
+
+    // Descargar archivos con caché y progreso
+    async function fetchWithCache(name, url) {
+
+        const cached = await getFile(name);
+
+        if (cached) {
+            return cached;
+        }
+
+        const response = await fetch(url);
+
+        if (!response.ok) {
+            throw new Error(
+                "No se pudo descargar " + name +
+                ". HTTP " + response.status
+            );
+        }
+
+        let buffer;
+
+        if (response.body) {
+
+            const reader = response.body.getReader();
+
+            const chunks = [];
+            let received = 0;
+
+            while (true) {
+
+                const result = await reader.read();
+
+                if (result.done) break;
+
+                chunks.push(result.value);
+
+                received += result.value.length;
+                loadedBytes += result.value.length;
+
+                const mbDone =
+                    (loadedBytes / (1024 * 1024)).toFixed(2);
+
+                loadingText.textContent =
+                    "LOADING... " + mbDone +
+                    " MB / " + TOTAL_MB + " MB";
+            }
+
+            const fullBuffer = new Uint8Array(received);
+
+            let offset = 0;
+
+            for (const chunk of chunks) {
+
+                fullBuffer.set(chunk, offset);
+
+                offset += chunk.length;
+            }
+
+            buffer = fullBuffer.buffer;
+
+        } else {
+
+            buffer = await response.arrayBuffer();
+
+            loadedBytes += buffer.byteLength;
+        }
+
+        await saveFile(name, buffer);
+
+        return buffer;
+    }
+
+    // Unir partes de archivos
+    async function mergeFiles(fileParts, namePrefix) {
+
+        const buffers = [];
+
+        for (let i = 0; i < fileParts.length; i++) {
+
+            const buffer = await fetchWithCache(
+                namePrefix + ".part" + (i + 1),
+                fileParts[i]
+            );
+
+            buffers.push(buffer);
+        }
+
+        const blob = new Blob(buffers);
+
+        return URL.createObjectURL(blob);
+    }
+
+    function getParts(file, start, end) {
+
+        const parts = [];
+
+        for (let i = start; i <= end; i++) {
+
+            parts.push(file + ".part" + i);
+        }
+
+        return parts;
+    }
+
+    // Cargar todos los archivos
+    try {
+
+        const files = await Promise.all([
+
+            mergeFiles(
+                getParts("index.data", 1, 7),
+                "index.data"
+            ),
+
+            mergeFiles(
+                getParts("audio/emotion.adf", 1, 3),
+                "emotion.adf"
+            ),
+
+            mergeFiles(
+                getParts("audio/espant.adf", 1, 3),
+                "espant.adf"
+            ),
+
+            mergeFiles(
+                getParts("audio/fever.adf", 1, 3),
+                "fever.adf"
+            ),
+
+            mergeFiles(
+                getParts("audio/flash.adf", 1, 3),
+                "flash.adf"
+            ),
+
+            mergeFiles(
+                getParts("audio/kchat.adf", 1, 3),
+                "kchat.adf"
+            ),
+
+            mergeFiles(
+                getParts("audio/vcpr.adf", 1, 2),
+                "vcpr.adf"
+            ),
+
+            mergeFiles(
+                getParts("audio/vrock.adf", 1, 4),
+                "vrock.adf"
+            ),
+
+            mergeFiles(
+                getParts("audio/wave.adf", 1, 4),
+                "wave.adf"
+            ),
+
+            mergeFiles(
+                getParts("audio/wild.adf", 1, 4),
+                "wild.adf"
+            )
+
+        ]);
+
+        const [
+            indexdataurl,
+            EMOTIONadfurl,
+            ESPANTadfurl,
+            FEVERadfurl,
+            FLASHadfurl,
+            KCHATadfurl,
+            VCPRadfurl,
+            VROCKadfurl,
+            WAVEadfurl,
+            WILDadfurl
+        ] = files;
+
+        // Direcciones de archivos ya descargados
+        const replacements = [
+            ["index.data", indexdataurl],
+            ["emotion.adf", EMOTIONadfurl],
+            ["espant.adf", ESPANTadfurl],
+            ["fever.adf", FEVERadfurl],
+            ["flash.adf", FLASHadfurl],
+            ["kchat.adf", KCHATadfurl],
+            ["vcpr.adf", VCPRadfurl],
+            ["vrock.adf", VROCKadfurl],
+            ["wave.adf", WAVEadfurl],
+            ["wild.adf", WILDadfurl]
+        ];
+
+        function replaceURL(url) {
+
+            let result = String(url);
+
+            result = result.replace(
+                "https://cdn.dos.zone/vcsky/fetched/",
+                ""
+            );
+
+            const lower = result.toLowerCase();
+
+            for (const [name, blobURL] of replacements) {
+
+                if (lower.includes(name.toLowerCase())) {
+                    return blobURL;
+                }
+            }
+
+            return result;
+        }
+
+        // Interceptar fetch sin alterar Request ni URLs originales
+        const originalFetch = window.fetch.bind(window);
+
+        window.fetch = function (input, init) {
+
+            const url = input instanceof Request
+                ? input.url
+                : String(input);
+
+            const replacement = replaceURL(url);
+
+            if (replacement !== url) {
+                return originalFetch(replacement, init);
+            }
+
+            return originalFetch(input, init);
+        };
+
+        // Interceptar XMLHttpRequest
+        const originalOpen = XMLHttpRequest.prototype.open;
+
+        XMLHttpRequest.prototype.open = function (
+            method,
+            url,
+            ...rest
+        ) {
+
+            const replacement = replaceURL(url);
+
+            return originalOpen.call(
+                this,
+                method,
+                replacement,
+                ...rest
+            );
+        };
+
+        // Cargar scripts respetando el orden
+        async function loadScript(src) {
+
+            return new Promise((resolve, reject) => {
+
+                const script = document.createElement("script");
+
+                script.src = src;
+                script.async = false;
+
+                script.onload = resolve;
+
+                script.onerror = function () {
+                    reject(
+                        new Error("No se pudo cargar el script: " + src)
+                    );
+                };
+
+                document.body.appendChild(script);
+            });
+        }
+
+        await loadScript("gamepademulator.js");
+
+        await loadScript("idbfs.js");
+
+        await loadScript("game.js");
+
+        loadingText.textContent = "INICIANDO JUEGO...";
+
+    } catch (error) {
+
+        showError(error);
+
+    }
+
+})();
+</script>
+
+</body>
+</html>
